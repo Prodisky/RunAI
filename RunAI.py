@@ -425,78 +425,88 @@ def ProcessAutoFile(AutoFilePath, AutoDir, RunOutputDir, RunCount):
     OutputDir = os.path.join(RunOutputDir, Stem)
 
     AutoRun = LoadAutoJSON(AutoFilePath)
+
+    try:
+        Cycles = AutoRun.get("Cycles", 1)
+    except (TypeError, ValueError):
+        return None, f"Cycles 不是整數: {AutoRun.get('Cycles')!r}"
+    if Cycles < 1:
+        return None, "Cycles 小於一"
+
     Run = AutoRun.get("Run", [])
     if not Run:
         print("⚠️ Run 為空，略過")
         return RunCount
 
-    LastResult = ""
-    for Index, RawConfig in enumerate(Run, start=1):
-        Config, Error = NormalizeConfig(RawConfig)
-        if Error:
-            print(f"❌ Run[{Index}] {Error}，略過此步驟")
-            continue
+    for Cycle in range(Cycles):
+        print(f"\n週期：{Cycle + 1}/{Cycles}")
+        LastResult = ""
+        for Index, RawConfig in enumerate(Run, start=1):
+            Config, Error = NormalizeConfig(RawConfig)
+            if Error:
+                print(f"❌ Run[{Index}] {Error}，略過此步驟")
+                continue
 
-        App = Config["App"]
-        print(f"🧠 Run[{Index}] 使用 {App} @ {Config['Host']}")
+            App = Config["App"]
+            print(f"🧠 Run[{Index}] 使用 {App} @ {Config['Host']}")
 
-        Images = ResolveImages(Config["Images"])
-        if Images:
-            print(f"📸 已載入圖片數量: {len(Images)}")
+            Images = ResolveImages(Config["Images"])
+            if Images:
+                print(f"📸 已載入圖片數量: {len(Images)}")
 
-        for Round in range(Config["Loop"]):
-            RunCount += 1
-            Model = Config["Models"][Round % len(Config["Models"])]
-            print(f"\n▶️ 第 {RunCount} 次執行（Run[{Index}] 第 {Round + 1}/{Config['Loop']} 輪）模型: {Model}")
+            for Round in range(Config["Loop"]):
+                RunCount += 1
+                Model = Config["Models"][Round % len(Config["Models"])]
+                print(f"\n▶️ 第 {RunCount} 次執行（Run[{Index}] 第 {Round + 1}/{Config['Loop']} 輪）模型: {Model}")
 
-            Prompt = BuildPrompt(Config, AutoDir, LastResult)
-            Messages = BuildMessages(App, Config["Role"], Config["SystemPrompt"], Prompt, Images)
+                Prompt = BuildPrompt(Config, AutoDir, LastResult)
+                Messages = BuildMessages(App, Config["Role"], Config["SystemPrompt"], Prompt, Images)
 
-            ClearCache = Config["ClearCache"]
-            if ClearCache in ("unload", "both"):
-                UnloadModel(App, Config["Host"], Model)
-            if ClearCache in ("nonce", "both"):
-                Messages = AddNonce(Messages)
+                ClearCache = Config["ClearCache"]
+                if ClearCache in ("unload", "both"):
+                    UnloadModel(App, Config["Host"], Model)
+                if ClearCache in ("nonce", "both"):
+                    Messages = AddNonce(Messages)
 
-            ThinkResult, FinalResult, Elapsed, TimedOut = Ask(
-                App=App,
-                Host=Config["Host"],
-                Model=Model,
-                Messages=Messages,
-                OutputDir=OutputDir,
-                ThinkFilename=f"Think {RunCount:02d}.md",
-                FinalFilename=f"Final {RunCount:02d}.md",
-                SaveInterval=Config["SaveInterval"],
-                Options=Config["Options"],
-                Think=Config["Think"],
-                Stream=Config["Stream"],
-                Timeout=Config["Timeout"],
-                MaxRetries=Config["MaxRetries"],
-                MaxRunTime=Config["MaxRunTime"],
-            )
+                ThinkResult, FinalResult, Elapsed, TimedOut = Ask(
+                    App=App,
+                    Host=Config["Host"],
+                    Model=Model,
+                    Messages=Messages,
+                    OutputDir=OutputDir,
+                    ThinkFilename=f"Think {RunCount:02d}.md",
+                    FinalFilename=f"Final {RunCount:02d}.md",
+                    SaveInterval=Config["SaveInterval"],
+                    Options=Config["Options"],
+                    Think=Config["Think"],
+                    Stream=Config["Stream"],
+                    Timeout=Config["Timeout"],
+                    MaxRetries=Config["MaxRetries"],
+                    MaxRunTime=Config["MaxRunTime"],
+                )
 
-            SaveJSONinDir(OutputDir, f"Meta {RunCount:02d}.json", {
-                "Source": AutoFile,
-                "RunIndex": Index,
-                "Round": Round + 1,
-                "App": App,
-                "Host": Config["Host"],
-                "Model": Model,
-                "Options": Config["Options"],
-                "Think": Config["Think"],
-                "Stream": Config["Stream"],
-                "Images": Images,
-                "ClearCache": ClearCache,
-                "MaxRunTime": Config["MaxRunTime"],
-                "TimedOut": TimedOut,
-                "ElapsedSeconds": round(Elapsed, 2),
-                "PromptChars": len(Prompt),
-                "ThinkChars": len(ThinkResult),
-                "FinalChars": len(FinalResult),
-                "Time": datetime.now().isoformat(timespec="seconds"),
-            })
+                SaveJSONinDir(OutputDir, f"Meta {RunCount:02d}.json", {
+                    "Source": AutoFile,
+                    "RunIndex": Index,
+                    "Round": Round + 1,
+                    "App": App,
+                    "Host": Config["Host"],
+                    "Model": Model,
+                    "Options": Config["Options"],
+                    "Think": Config["Think"],
+                    "Stream": Config["Stream"],
+                    "Images": Images,
+                    "ClearCache": ClearCache,
+                    "MaxRunTime": Config["MaxRunTime"],
+                    "TimedOut": TimedOut,
+                    "ElapsedSeconds": round(Elapsed, 2),
+                    "PromptChars": len(Prompt),
+                    "ThinkChars": len(ThinkResult),
+                    "FinalChars": len(FinalResult),
+                    "Time": datetime.now().isoformat(timespec="seconds"),
+                })
 
-            LastResult = FinalResult
+                LastResult = FinalResult
 
     return RunCount
 
@@ -514,7 +524,7 @@ def Main():
     for Dir in (AutoDir, FinishDir, OutputPath):
         os.makedirs(Dir, exist_ok=True)
 
-    DateString = datetime.now().strftime("%Y-%m-%d")
+    DateString = datetime.now().strftime("%m-%d")
     RunOutputDir = os.path.join(OutputPath, DateString)
     n = 0
     while Path(RunOutputDir).is_dir():
