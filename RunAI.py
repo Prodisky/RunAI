@@ -13,6 +13,49 @@ from pathlib import Path
 from ollama import Client
 from openai import OpenAI
 
+from opencc import OpenCC
+
+# =========================
+# OpenCC
+# =========================
+
+# 在模組層級初始化轉換器，避免每次呼叫函數時重複載入字典檔（大幅提升效能）
+# s2twp：簡體中文 -> 台灣繁體中文（含台灣慣用詞彙轉換，如「视频」→「影片」、「软件」→「軟體」）
+CC_s2twp = OpenCC("s2twp")
+
+def Convert2TW(
+    text: str, custom_replacements: dict[str, str] = {
+        "軟糯": "柔軟",
+        "窗櫺": "窗框",
+        "蚊蚋": "蚊蟲",
+        "衛生間": "廁所",
+    }
+) -> str:
+    """將簡體中文（或夾雜大陸用語的文本）轉換為台灣繁體中文。
+
+    Args:
+        text: 原始輸入字串。
+        custom_replacements: 選填的自訂詞彙替換字典，用於補充 OpenCC 字典未涵蓋的
+                             網文套詞或特定專有名詞（例如 {"軟糯": "柔軟",
+                             "窗櫺": "窗框"}）。
+
+    Returns:
+        轉換後的台灣繁體中文字串。
+    """
+    if not text:
+        return ""
+
+    # 1. 執行 OpenCC 簡體到台灣繁體（含詞彙）轉換
+    converted = CC_s2twp.convert(text)
+
+    # 2. 執行自訂詞彙補強替換（在 OpenCC 之後執行，可一併修正轉換後的殘留詞彙）
+    if custom_replacements:
+        for src, dst in custom_replacements.items():
+            converted = converted.replace(src, dst)
+
+    return converted
+
+
 # =========================
 # 設定
 # =========================
@@ -193,7 +236,7 @@ Backends = {"Ollama": StreamOllama, "LMStudio": StreamLMStudio}
 # =========================
 
 def Ask(App, Host, Model, Messages, OutputDir, ThinkFilename, FinalFilename,
-        SaveInterval, Options, Think, Stream, Timeout, MaxRetries, MaxRunTime=7200):
+        SaveInterval, Options, OpenCC2TW, Think, Stream, Timeout, MaxRetries, MaxRunTime=7200):
     LastSaveTime = time.time()
     StartTime = time.time()
     TimedOut = False
@@ -249,7 +292,15 @@ def Ask(App, Host, Model, Messages, OutputDir, ThinkFilename, FinalFilename,
             ThinkResult = Match.group(1).strip()
             FinalResult = (FinalResult[:Match.start()] + FinalResult[Match.end():]).strip()
 
+    # 思考內容可做除錯參考，保持原始內容。
     SaveTXTinDir(OutputDir, ThinkFilename, ThinkResult)
+
+    # 只在最終結果視需要做繁簡轉換，過程不轉換。
+    if OpenCC2TW == True:
+        # 存原始內容，方便比對或除錯。
+        SaveTXTinDir(OutputDir, FinalFilename.replace(".md", "_o.md"), FinalResult)
+        FinalResult = Convert2TW(FinalResult)
+
     SaveTXTinDir(OutputDir, FinalFilename, FinalResult)
 
     Elapsed = time.time() - StartTime
@@ -385,6 +436,7 @@ def NormalizeConfig(Config):
         "ValueFiles": Config.get("ValueFiles", {}),
         "Images": Images,
         "Options": Config.get("Options", {}),
+        "OpenCC2TW": Config.get("OpenCC2TW", True),
         "Think": Config.get("Think", True),
         "Stream": Config.get("Stream", True),
         "SaveInterval": Config.get("SaveInterval", 30),
@@ -427,11 +479,13 @@ def ProcessAutoFile(AutoFilePath, AutoDir, RunOutputDir, RunCount):
     AutoRun = LoadAutoJSON(AutoFilePath)
 
     try:
-        Cycles = AutoRun.get("Cycles", 1)
-    except (TypeError, ValueError):
-        return None, f"Cycles 不是整數: {AutoRun.get('Cycles')!r}"
+        Cycles = int(AutoRun.get("Cycles", 1))
+    except (TypeError, ValueError, AttributeError):
+        print(f"❌ Cycles 不是整數: {AutoRun.get('Cycles')!r}，略過此檔")
+        return RunCount
     if Cycles < 1:
-        return None, "Cycles 小於一"
+        print("❌ Cycles 小於一，略過此檔")
+        return RunCount
 
     Run = AutoRun.get("Run", [])
     if not Run:
@@ -478,6 +532,7 @@ def ProcessAutoFile(AutoFilePath, AutoDir, RunOutputDir, RunCount):
                     FinalFilename=f"Final {RunCount:02d}.md",
                     SaveInterval=Config["SaveInterval"],
                     Options=Config["Options"],
+                    OpenCC2TW=Config["OpenCC2TW"],
                     Think=Config["Think"],
                     Stream=Config["Stream"],
                     Timeout=Config["Timeout"],
