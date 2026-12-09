@@ -25,10 +25,8 @@ CC_s2twp = OpenCC("s2twp")
 
 def Convert2TW(
     text: str, custom_replacements: dict[str, str] = {
-        "軟糯": "柔軟",
-        "窗櫺": "窗框",
-        "蚊蚋": "蚊蟲",
-        "衛生間": "廁所",
+        "视频": "影片",
+        "软件": "軟體",
     }
 ) -> str:
     """將簡體中文（或夾雜大陸用語的文本）轉換為台灣繁體中文。
@@ -541,24 +539,31 @@ def ProcessAutoFile(AutoFilePath, AutoDir, RunOutputDir, RunCount):
                 )
 
                 SaveJSONinDir(OutputDir, f"Meta {RunCount:02d}.json", {
+                    "Time": datetime.now().isoformat(timespec="seconds"),
                     "Source": AutoFile,
                     "RunIndex": Index,
                     "Round": Round + 1,
-                    "App": App,
-                    "Host": Config["Host"],
-                    "Model": Model,
-                    "Options": Config["Options"],
-                    "Think": Config["Think"],
-                    "Stream": Config["Stream"],
-                    "Images": Images,
-                    "ClearCache": ClearCache,
-                    "MaxRunTime": Config["MaxRunTime"],
-                    "TimedOut": TimedOut,
                     "ElapsedSeconds": round(Elapsed, 2),
                     "PromptChars": len(Prompt),
                     "ThinkChars": len(ThinkResult),
                     "FinalChars": len(FinalResult),
-                    "Time": datetime.now().isoformat(timespec="seconds"),
+                    "App": App,
+                    "Host": Config["Host"],
+                    "Model": Model,
+                    "Messages": Messages,
+                    "OutputDir": OutputDir,
+                    "ThinkFilename": f"Think {RunCount:02d}.md",
+                    "FinalFilename": f"Final {RunCount:02d}.md",
+                    "SaveInterval": Config["SaveInterval"],
+                    "Options": Config["Options"],
+                    "OpenCC2TW": Config["OpenCC2TW"],
+                    "Think": Config["Think"],
+                    "Stream": Config["Stream"],
+                    "TimedOut": TimedOut,
+                    "MaxRetries": Config["MaxRetries"],
+                    "MaxRunTime": Config["MaxRunTime"],
+                    "Images": Images,
+                    "ClearCache": ClearCache,
                 })
 
                 LastResult = FinalResult
