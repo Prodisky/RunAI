@@ -511,6 +511,8 @@ def ProcessAutoFile(AutoFilePath, AutoDir, RunOutputDir, RunCount):
                 Model = Config["Models"][Round % len(Config["Models"])]
                 print(f"\n▶️ 第 {RunCount} 次執行（Run[{Index}] 第 {Round + 1}/{Config['Loop']} 輪）模型: {Model}")
 
+                BeginTime = datetime.now().isoformat(timespec="seconds")
+
                 Prompt = BuildPrompt(Config, AutoDir, LastResult)
                 Messages = BuildMessages(App, Config["Role"], Config["SystemPrompt"], Prompt, Images)
 
@@ -539,7 +541,8 @@ def ProcessAutoFile(AutoFilePath, AutoDir, RunOutputDir, RunCount):
                 )
 
                 SaveJSONinDir(OutputDir, f"Meta {RunCount:02d}.json", {
-                    "Time": datetime.now().isoformat(timespec="seconds"),
+                    "BeginTime": BeginTime,
+                    "EndTime": datetime.now().isoformat(timespec="seconds"),
                     "Source": AutoFile,
                     "RunIndex": Index,
                     "Round": Round + 1,
