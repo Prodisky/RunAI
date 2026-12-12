@@ -21,37 +21,32 @@ from opencc import OpenCC
 
 # 在模組層級初始化轉換器，避免每次呼叫函數時重複載入字典檔（大幅提升效能）
 # s2twp：簡體中文 -> 台灣繁體中文（含台灣慣用詞彙轉換，如「视频」→「影片」、「软件」→「軟體」）
-CC_s2twp = OpenCC("s2twp")
+_cc = OpenCC("s2twp")
 
-def Convert2TW(
-    text: str, custom_replacements: dict[str, str] = {
-        "视频": "影片",
-        "软件": "軟體",
-    }
-) -> str:
-    """將簡體中文（或夾雜大陸用語的文本）轉換為台灣繁體中文。
+# 程式碼區塊（含未閉合）與行內程式碼：原樣保留
+_CODE = r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]+`"
 
-    Args:
-        text: 原始輸入字串。
-        custom_replacements: 選填的自訂詞彙替換字典，用於補充 OpenCC 字典未涵蓋的
-                             網文套詞或特定專有名詞（例如 {"軟糯": "柔軟",
-                             "窗櫺": "窗框"}）。
-
-    Returns:
-        轉換後的台灣繁體中文字串。
+def Convert2TW(text: str,
+                  replacements: dict[str, str] = {"質量": "品質", "魯棒性": "穩健性", "臺": "台"},
+                  keep: tuple[str, ...] = ("法律程序", "程序正義", "對象", "類型")) -> str:
     """
-    if not text:
-        return ""
+    replacements: OpenCC 沒收錄的詞，轉換「之後」套用，key 寫繁體。
+    keep: 不可被改動的詞，例如 ("法律程序", "程序正義")，需與原文字形一致。
+    """
+    Wrap = re.fullmatch(r"\s*(```(?:markdown|md|text)[ \t]*\n)(.*?)(\n```)\s*", text or "", re.S)
+    if Wrap:
+        return Wrap[1] + Convert2TW(Wrap[2], replacements, keep) + Wrap[3]
 
-    # 1. 執行 OpenCC 簡體到台灣繁體（含詞彙）轉換
-    converted = CC_s2twp.convert(text)
+    protected = "|".join([_CODE] + [re.escape(w) for w in sorted(keep, key=len, reverse=True)])
+    parts = re.split(f"({protected})", text or "", flags=re.S)
 
-    # 2. 執行自訂詞彙補強替換（在 OpenCC 之後執行，可一併修正轉換後的殘留詞彙）
-    if custom_replacements:
-        for src, dst in custom_replacements.items():
-            converted = converted.replace(src, dst)
+    for i in range(0, len(parts), 2):
+        seg = _cc.convert(parts[i])
+        for src, dst in (replacements or {}).items():
+            seg = seg.replace(src, dst)
+        parts[i] = seg
 
-    return converted
+    return "".join(parts)
 
 
 # =========================
@@ -111,6 +106,9 @@ def SaveTXTinDir(Dir, Filename, Content):
 def SaveJSONinDir(Dir, Filename, Data):
     SaveTXTinDir(Dir, Filename, json.dumps(Data, ensure_ascii=False, indent=2))
 
+
+def Rate(n, secs):
+    return round(n / secs, 2) if secs > 0 else 0
 
 # =========================
 # 圖片
@@ -237,6 +235,8 @@ def Ask(App, Host, Model, Messages, OutputDir, ThinkFilename, FinalFilename,
         SaveInterval, Options, OpenCC2TW, Think, Stream, Timeout, MaxRetries, MaxRunTime=7200):
     LastSaveTime = time.time()
     StartTime = time.time()
+    BeginTime = time.time()
+    ThinkTime = time.time()
     TimedOut = False
 
     InThinking = False
@@ -250,6 +250,9 @@ def Ask(App, Host, Model, Messages, OutputDir, ThinkFilename, FinalFilename,
     Generator = Backends[App](Host, Model, Messages, Options, Think, Stream, Timeout, MaxRetries)
 
     for thinking, content in Generator:
+        if BeginTime == StartTime:
+            BeginTime = time.time()
+            ThinkTime = BeginTime
         if thinking:
             if not InThinking:
                 InThinking = True
@@ -265,6 +268,7 @@ def Ask(App, Host, Model, Messages, OutputDir, ThinkFilename, FinalFilename,
                 print("🎉 FINAL", Model)
                 print("=" * 60)
                 InThinking = False
+                ThinkTime = time.time()
             print(content, end="", flush=True)
             FinalBuffer.append(content)
 
@@ -301,10 +305,14 @@ def Ask(App, Host, Model, Messages, OutputDir, ThinkFilename, FinalFilename,
 
     SaveTXTinDir(OutputDir, FinalFilename, FinalResult)
 
-    Elapsed = time.time() - StartTime
+    EndTime = time.time()
+    PrefillSecs = BeginTime - StartTime
+    ThinkSecs = ThinkTime - BeginTime
+    FinalSecs = EndTime - ThinkTime
+    Elapsed = EndTime - StartTime
     print("\n" + "=" * 60)
     print(f"⏱️ 耗時 {Elapsed:.1f} 秒")
-    return ThinkResult, FinalResult, Elapsed, TimedOut
+    return ThinkResult, FinalResult, PrefillSecs, ThinkSecs, FinalSecs, Elapsed, TimedOut
 
 
 # =========================
@@ -434,7 +442,7 @@ def NormalizeConfig(Config):
         "ValueFiles": Config.get("ValueFiles", {}),
         "Images": Images,
         "Options": Config.get("Options", {}),
-        "OpenCC2TW": Config.get("OpenCC2TW", True),
+        "OpenCC2TW": Config.get("OpenCC2TW", False),
         "Think": Config.get("Think", True),
         "Stream": Config.get("Stream", True),
         "SaveInterval": Config.get("SaveInterval", 30),
@@ -508,69 +516,80 @@ def ProcessAutoFile(AutoFilePath, AutoDir, RunOutputDir, RunCount):
 
             for Round in range(Config["Loop"]):
                 RunCount += 1
-                Model = Config["Models"][Round % len(Config["Models"])]
-                print(f"\n▶️ 第 {RunCount} 次執行（Run[{Index}] 第 {Round + 1}/{Config['Loop']} 輪）模型: {Model}")
 
-                BeginTime = datetime.now().isoformat(timespec="seconds")
+                try:
+                    Model = Config["Models"][Round % len(Config["Models"])]
+                    print(f"\n▶️ 第 {RunCount} 次執行（Run[{Index}] 第 {Round + 1}/{Config['Loop']} 輪）模型: {Model}")
 
-                Prompt = BuildPrompt(Config, AutoDir, LastResult)
-                Messages = BuildMessages(App, Config["Role"], Config["SystemPrompt"], Prompt, Images)
+                    BeginTime = datetime.now().isoformat(timespec="seconds")
 
-                ClearCache = Config["ClearCache"]
-                if ClearCache in ("unload", "both"):
-                    UnloadModel(App, Config["Host"], Model)
-                if ClearCache in ("nonce", "both"):
-                    Messages = AddNonce(Messages)
+                    Prompt = BuildPrompt(Config, AutoDir, LastResult)
+                    Messages = BuildMessages(App, Config["Role"], Config["SystemPrompt"], Prompt, Images)
 
-                ThinkResult, FinalResult, Elapsed, TimedOut = Ask(
-                    App=App,
-                    Host=Config["Host"],
-                    Model=Model,
-                    Messages=Messages,
-                    OutputDir=OutputDir,
-                    ThinkFilename=f"Think {RunCount:02d}.md",
-                    FinalFilename=f"Final {RunCount:02d}.md",
-                    SaveInterval=Config["SaveInterval"],
-                    Options=Config["Options"],
-                    OpenCC2TW=Config["OpenCC2TW"],
-                    Think=Config["Think"],
-                    Stream=Config["Stream"],
-                    Timeout=Config["Timeout"],
-                    MaxRetries=Config["MaxRetries"],
-                    MaxRunTime=Config["MaxRunTime"],
-                )
+                    ClearCache = Config["ClearCache"]
+                    if ClearCache in ("unload", "both"):
+                        UnloadModel(App, Config["Host"], Model)
+                    if ClearCache in ("nonce", "both"):
+                        Messages = AddNonce(Messages)
 
-                SaveJSONinDir(OutputDir, f"Meta {RunCount:02d}.json", {
-                    "BeginTime": BeginTime,
-                    "EndTime": datetime.now().isoformat(timespec="seconds"),
-                    "Source": AutoFile,
-                    "RunIndex": Index,
-                    "Round": Round + 1,
-                    "ElapsedSeconds": round(Elapsed, 2),
-                    "PromptChars": len(Prompt),
-                    "ThinkChars": len(ThinkResult),
-                    "FinalChars": len(FinalResult),
-                    "App": App,
-                    "Host": Config["Host"],
-                    "Model": Model,
-                    "Messages": Messages,
-                    "OutputDir": OutputDir,
-                    "ThinkFilename": f"Think {RunCount:02d}.md",
-                    "FinalFilename": f"Final {RunCount:02d}.md",
-                    "SaveInterval": Config["SaveInterval"],
-                    "Options": Config["Options"],
-                    "OpenCC2TW": Config["OpenCC2TW"],
-                    "Think": Config["Think"],
-                    "Stream": Config["Stream"],
-                    "TimedOut": TimedOut,
-                    "MaxRetries": Config["MaxRetries"],
-                    "MaxRunTime": Config["MaxRunTime"],
-                    "Images": Images,
-                    "ClearCache": ClearCache,
-                })
+                    ThinkResult, FinalResult, PrefillSecs, ThinkSecs, FinalSecs, Elapsed, TimedOut = Ask(
+                        App=App,
+                        Host=Config["Host"],
+                        Model=Model,
+                        Messages=Messages,
+                        OutputDir=OutputDir,
+                        ThinkFilename=f"Think {RunCount:02d}.md",
+                        FinalFilename=f"Final {RunCount:02d}.md",
+                        SaveInterval=Config["SaveInterval"],
+                        Options=Config["Options"],
+                        OpenCC2TW=Config["OpenCC2TW"],
+                        Think=Config["Think"],
+                        Stream=Config["Stream"],
+                        Timeout=Config["Timeout"],
+                        MaxRetries=Config["MaxRetries"],
+                        MaxRunTime=Config["MaxRunTime"],
+                    )
 
-                LastResult = FinalResult
+                    SaveJSONinDir(OutputDir, f"Meta {RunCount:02d}.json", {
+                        "BeginTime": BeginTime,
+                        "EndTime": datetime.now().isoformat(timespec="seconds"),
+                        "Source": AutoFile,
+                        "RunIndex": Index,
+                        "Round": Round + 1,
+                        "PromptChars": len(Prompt),
+                        "ThinkChars": len(ThinkResult),
+                        "FinalChars": len(FinalResult),
+                        "PrefillSeconds": round(PrefillSecs, 2),
+                        "ThinkSeconds": round(ThinkSecs, 2),
+                        "FinalSeconds": round(FinalSecs, 2),
+                        "ElapsedSeconds": round(Elapsed, 2),
+                        "ThinkPerSecond": Rate(len(ThinkResult), ThinkSecs),
+                        "FinalPerSecond": Rate(len(FinalResult), FinalSecs),
+                        "CharsPerSecond": Rate(len(ThinkResult) + len(FinalResult), Elapsed),
+                        "App": App,
+                        "Host": Config["Host"],
+                        "Model": Model,
+                        "OutputDir": OutputDir,
+                        "ThinkFilename": f"Think {RunCount:02d}.md",
+                        "FinalFilename": f"Final {RunCount:02d}.md",
+                        "SaveInterval": Config["SaveInterval"],
+                        "Options": Config["Options"],
+                        "OpenCC2TW": Config["OpenCC2TW"],
+                        "Think": Config["Think"],
+                        "Stream": Config["Stream"],
+                        "TimedOut": TimedOut,
+                        "MaxRetries": Config["MaxRetries"],
+                        "MaxRunTime": Config["MaxRunTime"],
+                        "Images": Images,
+                        "ClearCache": ClearCache,
+                        "Messages": Messages,
+                    })
 
+                    LastResult = FinalResult
+                except Exception as e:
+                    print(f"❌ 第 {RunCount} 次執行失敗: {e}")
+                    SaveTXTinDir(OutputDir, f"Error {RunCount:02d}.txt", traceback.format_exc())
+                    LastResult = ""
     return RunCount
 
 
@@ -618,14 +637,14 @@ def Main():
                 "Error.txt",
                 f"{datetime.now().isoformat(timespec='seconds')}\n{traceback.format_exc()}",
             )
-        finally:
-            # 無論成功、無效或出錯，處理過就搬到 Finish，Auto 清空後程式才結束
-            try:
-                Moved = MoveToFinish(AutoFilePath, FinishDir)
-                print(f"✅ 已處理並移動至: {Moved}")
-            except Exception as e:
-                print(f"❌ 搬移失敗 ({AutoFile}): {e}")
-                raise  # 搬不走會造成無限重跑，直接中止比較安全
+
+        # 正常結束或一般錯誤才會走到這裡，Ctrl+C 不會
+        try:
+            Moved = MoveToFinish(AutoFilePath, FinishDir)
+            print(f"✅ 已處理並移動至: {Moved}")
+        except Exception as e:
+            print(f"❌ 搬移失敗 ({AutoFile}): {e}")
+            raise  # 搬不走會造成無限重跑，直接中止比較安全
 
 
 if __name__ == "__main__":
